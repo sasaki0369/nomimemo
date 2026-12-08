@@ -1330,7 +1330,12 @@ function renderEntryList(){
   if(searchQuery){
     filtered = filtered.filter(ev => matchesSearch(ev, searchQuery));
   }
-  filtered.sort((a,b) => new Date(b.datetime||0) - new Date(a.datetime||0));
+  filtered.sort((a,b) => {
+    const d = new Date(b.datetime||0) - new Date(a.datetime||0);
+    if(d !== 0) return d;
+    // 同日は二次会を上、一次会を下（新しい順に揃える）
+    return (b.round === '二次会' ? 1 : 0) - (a.round === '二次会' ? 1 : 0);
+  });
 
   if(!filtered.length){
     const emptyMsg = (visible.length && (activeFilters.size || searchQuery))
@@ -2089,6 +2094,76 @@ function renderCrosstabTable(title, keysDesc, labelFn, groups, usedTags){
   `;
 }
 
+/* ---- 年度（4月〜翌3月）集計 ---- */
+function fiscalYearOf(d){ return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; }
+function fiscalLabel(key){ return `${key}年度（${key}/4〜${Number(key)+1}/3）`; }
+
+function renderFiscalDetails(dated){
+  const today = new Date(); today.setHours(0,0,0,0);
+  const curFy = fiscalYearOf(today);
+  const fyMap = {}, fyTotals = {};
+  const mk = () => ({ c1:0, c2:0, cost:0, costDays:{}, pcSum:0, pcCount:0 });
+  const add = (b, ev, round, cost, hasCost, pc, hasPc) => {
+    if(round === '二次会') b.c2++; else b.c1++;
+    b.cost += cost;
+    if(hasCost) b.costDays[ev.datetime] = (b.costDays[ev.datetime] || 0) + cost;
+    if(hasPc){ b.pcSum += pc; b.pcCount += 1; }
+  };
+  dated.forEach(ev => {
+    const fy = String(fiscalYearOf(new Date(ev.datetime + 'T00:00:00')));
+    const tags = (ev.tags && ev.tags.length) ? ev.tags : ['（タグなし）'];
+    const round = ev.round || '一次会';
+    const hasCost = ev.cost != null && ev.cost !== '';
+    const cost = hasCost ? Number(ev.cost) : 0;
+    const hasPc = ev.participantCount != null && ev.participantCount !== '';
+    const pc = hasPc ? Number(ev.participantCount) : 0;
+    if(!fyMap[fy]) fyMap[fy] = {};
+    if(!fyTotals[fy]) fyTotals[fy] = mk();
+    tags.forEach(tag => {
+      if(!fyMap[fy][tag]) fyMap[fy][tag] = mk();
+      add(fyMap[fy][tag], ev, round, cost, hasCost, pc, hasPc);
+    });
+    add(fyTotals[fy], ev, round, cost, hasCost, pc, hasPc);
+  });
+  const avgCost = (cd) => { const v = Object.values(cd); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null; };
+  const fmtCost = (v) => v != null ? '¥' + Math.round(v).toLocaleString() : '−';
+  const fmtPc = (b) => b.pcCount ? (b.pcSum / b.pcCount).toFixed(1) + '名' : '−';
+
+  return Object.keys(fyMap).sort().reverse().map(fy => {
+    const start = new Date(Number(fy), 3, 1);
+    const end = new Date(Number(fy) + 1, 2, 31);
+    let weeks, months;
+    if(Number(fy) === curFy){
+      const days = Math.floor((today - start) / 86400000) + 1;
+      weeks = days / 7;
+      months = (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - 3 + 1;
+    } else {
+      weeks = (Math.round((end - start) / 86400000) + 1) / 7;
+      months = 12;
+    }
+    const row = (name, b, cls) => `<tr${cls ? ` class="${cls}"` : ''}>
+        <td class="summary-tag-name">${escapeHtml(name)}</td>
+        <td>${b.c1}回</td><td>${b.c2}回</td>
+        <td>¥${b.cost.toLocaleString()}</td>
+        <td>${fmtCost(avgCost(b.costDays))}</td>
+        <td>${fmtPc(b)}</td>
+        <td>${(b.c1 / weeks).toFixed(1)}回</td>
+        <td>${(b.c1 / months).toFixed(1)}回</td>
+      </tr>`;
+    const tagNames = Object.keys(fyMap[fy]).sort((a,b) => (fyMap[fy][b].c1+fyMap[fy][b].c2) - (fyMap[fy][a].c1+fyMap[fy][a].c2));
+    const note = Number(fy) === curFy ? '（週・月平均は本日までの経過で算出）' : '';
+    return `<div class="summary-month">
+      <h3>${fiscalLabel(fy)}${note}</h3>
+      <div class="summary-scroll">
+        <table class="summary-table">
+          <thead><tr><th>タグ</th><th>一次会</th><th>二次会</th><th>合計費用</th><th>平均費用<br>(1日あたり)</th><th>平均参加人数</th><th>週平均<br>(一次会のみ)</th><th>月平均<br>(一次会のみ)</th></tr></thead>
+          <tbody>${row('年度合計', fyTotals[fy], 'summary-total-row')}${tagNames.map(t => row(t, fyMap[fy][t])).join('')}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 function renderSummary(){
   const container = $('summaryContent');
   const dated = events.filter(ev => ev.datetime && !isNaN(new Date(ev.datetime + 'T00:00:00')));
@@ -2100,8 +2175,16 @@ function renderSummary(){
 
   container.innerHTML = '';
 
-  // --- クロス集計1: 月別 × タグ（一次会のみ） ---
   const ichijiList = dated.filter(ev => (ev.round || '一次会') === '一次会');
+
+  // --- クロス集計0: 年度別（4月〜翌3月） × タグ（一次会のみ） ---
+  const fyCrosstab = buildCrosstab(ichijiList, d => String(fiscalYearOf(d)));
+  const fyKeysDesc = Object.keys(fyCrosstab.groups).sort().reverse();
+  container.insertAdjacentHTML('beforeend', renderCrosstabTable(
+    '年度別（一次会のみ）', fyKeysDesc, fiscalLabel, fyCrosstab.groups, fyCrosstab.usedTags
+  ));
+
+  // --- クロス集計1: 月別 × タグ（一次会のみ） ---
   const monthCrosstab = buildCrosstab(ichijiList, d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`);
   const monthKeysDesc = Object.keys(monthCrosstab.groups).sort().reverse();
   container.insertAdjacentHTML('beforeend', renderCrosstabTable(
@@ -2119,6 +2202,9 @@ function renderSummary(){
   container.insertAdjacentHTML('beforeend', renderCrosstabTable(
     '週別（一次会のみ）', weekKeysDesc, weekLabelFn, weekCrosstab.groups, weekCrosstab.usedTags
   ));
+
+  // --- 年度別の詳細 ---
+  container.insertAdjacentHTML('beforeend', renderFiscalDetails(dated));
 
   // monthKey -> tag -> { c1, c2, cost, costDays, pcSum, pcCount }
   const monthsMap = {};
