@@ -827,6 +827,7 @@ function attachFirebaseListeners(){
     renderFilterTags();
     renderEntryList();
     renderStatsDuo();
+    if($('summaryView').style.display !== 'none') renderSummary();
     if(weeklySettings && $('weeklyView').style.display !== 'none') renderWeeklyReport();
   }, (err) => {
     console.error(err);
@@ -2711,7 +2712,55 @@ $('cumulativeStartInput').addEventListener('change', async (e) => {
   renderWeeklyReport();
 });
 
+/* ---- 画面状態の保存・復元（閉じたときに保存し、起動直後に前回の状態を表示） ---- */
+const UI_STATE_KEY = 'nomi-ui-state';
+let currentTab = 'list';
+const _origSwitchTab = switchTab;
+switchTab = function(tab){ currentTab = tab; _origSwitchTab(tab); saveUiState(); };
+
+function saveUiState(){
+  try{
+    localStorage.setItem(UI_STATE_KEY, JSON.stringify({
+      tab: currentTab,
+      filters: Array.from(activeFilters),
+      search: searchQuery,
+      weekOffset,
+      scrollY: window.scrollY || 0,
+      savedAt: Date.now(),
+    }));
+  }catch(e){}
+}
+
+function restoreUiStateBeforeRender(){
+  let st = null;
+  try{ st = JSON.parse(localStorage.getItem(UI_STATE_KEY) || 'null'); }catch(e){}
+  if(!st) return null;
+  if(Array.isArray(st.filters)) st.filters.forEach(t => activeFilters.add(t));
+  if(typeof st.search === 'string' && st.search){
+    searchQuery = st.search;
+    $('searchInput').value = st.search;
+    $('searchClearBtn').style.display = 'flex';
+  }
+  if(typeof st.weekOffset === 'number') weekOffset = st.weekOffset;
+  return st;
+}
+
+function restoreUiStateAfterRender(st){
+  if(!st) return;
+  if(st.tab && TAB_PANELS[st.tab] && st.tab !== 'list') switchTab(st.tab);
+  requestAnimationFrame(() => window.scrollTo(0, st.scrollY || 0));
+}
+
+['filterTags','searchInput','weekPrevBtn','weekNextBtn'].forEach(id => {
+  const el = $(id);
+  if(el) el.addEventListener(id === 'searchInput' ? 'input' : 'click', () => setTimeout(saveUiState, 0));
+});
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden') saveUiState(); });
+window.addEventListener('pagehide', saveUiState);
+
+const _savedUi = restoreUiStateBeforeRender();
 initStorage();
+restoreUiStateAfterRender(_savedUi);
 </script>
 </body>
 </html>
