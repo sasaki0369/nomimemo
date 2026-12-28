@@ -2043,7 +2043,7 @@ function toggleSecretMode(){
   secretModeActive = !secretModeActive;
   $('secretTrigger').classList.toggle('secret-active', secretModeActive);
   refreshAfterSecretToggle();
-  if(!secretModeActive) showSecretToast('解除');
+  if(secretModeActive) showSecretToast('解除');  // 非表示→表示（ロック解除）にしたときだけ表示
 }
 
 function deactivateSecretMode(){
@@ -2051,21 +2051,7 @@ function deactivateSecretMode(){
   secretModeActive = false;
   $('secretTrigger').classList.remove('secret-active');
   refreshAfterSecretToggle();
-  // 画面が見えていない間に解除された場合は、戻ってきたときに表示する
-  if(document.hidden || !document.hasFocus()) secretToastPending = true;
-  else showSecretToast('解除');
 }
-
-let secretToastPending = false;
-function flushSecretToast(){
-  if(secretToastPending && !document.hidden){
-    secretToastPending = false;
-    showSecretToast('解除');
-  }
-}
-document.addEventListener('visibilitychange', () => { if(!document.hidden) setTimeout(flushSecretToast, 150); });
-window.addEventListener('focus', () => setTimeout(flushSecretToast, 150));
-window.addEventListener('pageshow', () => setTimeout(flushSecretToast, 150));
 
 // ジョッキを押した瞬間に画面全体の色を一瞬変える
 function flashScreen(){
